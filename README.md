@@ -50,6 +50,15 @@ cd src-tauri && cargo test -- --ignored
   在客户端「设置 → 数据源」中把数据源根地址填为 Pages 地址。服务端摘要可选配置仓库 Secrets：
   `SUMMARY_API_BASE` / `SUMMARY_API_KEY` / `SUMMARY_MODEL`（OpenAI 兼容），未配置时自动降档为 RSS 截断。
 
+首次启用 Pages：
+
+1. 在 GitHub 新建仓库并推送本仓库（`git remote add origin …` 后 `git push -u origin master`）
+2. 仓库 Settings → Pages → Source 选 **GitHub Actions**
+3. Actions → Data Pipeline → Run workflow（mode 选 `all`）生成首个版本；之后每 2 小时头条、每日摘要/评测自动更新
+4. 把 `https://<用户名>.github.io/<仓库名>` 填入应用「设置 → 数据源」
+
+Pages 未启用前首次运行会在 deploy 阶段失败，启用后重跑即可。
+
 ## 构建安装包（NSIS）
 
 ```bash
