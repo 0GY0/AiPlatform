@@ -1,0 +1,14 @@
+{
+  "name": "@aiplatform/news-pipeline",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "headlines": "node build.mjs headlines",
+    "daily": "node build.mjs daily",
+    "all": "node build.mjs all"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.12.1"
+  }
+}

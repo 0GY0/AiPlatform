@@ -1,0 +1,12 @@
+{
+  "name": "@aiplatform/models-pipeline",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "hyparquet": "^1.34.3"
+  }
+}

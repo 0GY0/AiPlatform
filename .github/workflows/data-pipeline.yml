@@ -1,0 +1,75 @@
+name: Data Pipeline
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"
+    - cron: "30 23 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "headlines | daily | all"
+        default: all
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: data-pipeline
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            services/news-pipeline/package-lock.json
+            services/models-pipeline/package-lock.json
+      - name: Resolve mode
+        id: mode
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mode=${{ github.event.inputs.mode }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "30 23 * * *" ]; then
+            echo "mode=daily" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=headlines" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install news pipeline deps
+        run: npm ci
+        working-directory: services/news-pipeline
+      - name: Install models pipeline deps
+        if: steps.mode.outputs.mode != 'headlines'
+        run: npm ci
+        working-directory: services/models-pipeline
+      - name: Run news pipeline
+        run: node services/news-pipeline/build.mjs ${{ steps.mode.outputs.mode }}
+        env:
+          SUMMARY_API_BASE: ${{ secrets.SUMMARY_API_BASE }}
+          SUMMARY_API_KEY: ${{ secrets.SUMMARY_API_KEY }}
+          SUMMARY_MODEL: ${{ secrets.SUMMARY_MODEL }}
+      - name: Run models pipeline
+        if: steps.mode.outputs.mode != 'headlines'
+        run: node services/models-pipeline/build.mjs
+        env:
+          HF_ENDPOINT: https://huggingface.co
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: data
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

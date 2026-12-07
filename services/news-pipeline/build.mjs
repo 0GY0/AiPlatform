@@ -1,0 +1,500 @@
+import { XMLParser } from "fast-xml-parser";
+import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import crypto from "node:crypto";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "../..");
+const DATA_ROOT = process.env.OUTPUT_DIR ?? path.join(ROOT, "data");
+const NEWS_DIR = path.join(DATA_ROOT, "news");
+const MODE = process.argv[2] ?? "all";
+const UA = "AiPlatformNewsPipeline/0.1";
+
+const AI_KEYWORDS =
+  /(\bai\b|a\.i\.|\bllms?\b|gpt|chatgpt|openai|anthropic|claude|gemini|deepmind|mistral|llama|qwen|deepseek|kimi|minimax|glm|copilot|agents?\b|agentic|multimodal|diffusion|transformer|inference|fine-?tun|machine learning|deep learning|neural|hugging ?face|nvidia|gpu|人工智能|大模型|模型|智能体|多模态|生成式|机器学习|深度学习|算力|芯片|具身|机器人|文心|通义|豆包|元宝|即梦|可灵)/i;
+
+const CATEGORY_RULES = [
+  ["policy", /(监管|法规|法案|政策|合规|版权|诉讼|禁令|regulation|policy|ai act|lawsuit|copyright)/i],
+  ["industry", /(融资|估值|收购|并购|上市|ipo|合作|投资|funding|raises?\b|valuation|acqui|partner|investment)/i],
+  ["research", /(论文|研究|基准|评测|榜单|paper|research|benchmark|study|arxiv)/i],
+  ["model", /(模型|大模型|多模态|开源|model|\bllm\b|gpt|claude|gemini|llama|qwen|deepseek|kimi|glm|minimax|mistral)/i],
+  ["tool", /(工具|插件|编辑器|\bide\b|tool|plugin|extension|copilot|\bcli\b|sdk)/i],
+  ["product", /(产品|功能|应用|\bapp\b|feature|launch|update|发布|上线|推出)/i],
+];
+
+const XML = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: "@_",
+  textNodeName: "#text",
+  cdataPropName: "__cdata",
+  trimValues: true,
+});
+
+function asArray(value) {
+  if (value == null) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function stripHtml(input) {
+  return decodeEntities(
+    String(input ?? "")
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " "),
+  )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function decodeEntities(text) {
+  return text
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) =>
+      String.fromCodePoint(parseInt(hex, 16)),
+    )
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+}
+
+function nodeText(node) {
+  if (node == null) return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return nodeText(node[0]);
+  if (typeof node === "object") {
+    if (node.__cdata != null) return String(node.__cdata);
+    if (node["#text"] != null) return String(node["#text"]);
+  }
+  return "";
+}
+
+function pickLink(entry) {
+  const link = entry.link;
+  if (link == null) return "";
+  if (typeof link === "string") return link.trim();
+  const candidates = asArray(link);
+  const alternate = candidates.find(
+    (item) =>
+      typeof item === "object" && (item["@_rel"] == null || item["@_rel"] === "alternate"),
+  );
+  const chosen = alternate ?? candidates[0];
+  if (typeof chosen === "string") return chosen.trim();
+  return String(chosen?.["@_href"] ?? chosen?.["#text"] ?? "").trim();
+}
+
+function normalizeUrl(raw) {
+  try {
+    const url = new URL(String(raw).trim());
+    url.hash = "";
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(utm_|spm|ref$|source$|from$|share)/i.test(key)) {
+        url.searchParams.delete(key);
+      }
+    }
+    return url.toString().replace(/\/$/, "");
+  } catch {
+    return String(raw ?? "").trim();
+  }
+}
+
+function toIso(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+}
+
+function categorize(title, summary) {
+  const haystack = `${title} ${summary}`;
+  for (const [code, rule] of CATEGORY_RULES) {
+    if (rule.test(haystack)) return code;
+  }
+  return "other";
+}
+
+function fnv1a64(text) {
+  let hash = 0xcbf29ce484222325n;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= BigInt(text.charCodeAt(i));
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash;
+}
+
+function simhash(title) {
+  const norm = title
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]/gu, "");
+  const grams = [];
+  for (let i = 0; i < norm.length - 1; i++) grams.push(norm.slice(i, i + 2));
+  if (!grams.length) grams.push(norm || title);
+  const vector = new Array(64).fill(0);
+  for (const gram of grams) {
+    const hash = fnv1a64(gram);
+    for (let bit = 0; bit < 64; bit++) {
+      vector[bit] += (hash >> BigInt(bit)) & 1n ? 1 : -1;
+    }
+  }
+  let out = 0n;
+  for (let bit = 0; bit < 64; bit++) {
+    if (vector[bit] > 0) out |= 1n << BigInt(bit);
+  }
+  return out;
+}
+
+function hammingDistance(a, b) {
+  let x = a ^ b;
+  let count = 0;
+  while (x) {
+    count += Number(x & 1n);
+    x >>= 1n;
+  }
+  return count;
+}
+
+async function fetchText(url) {
+  const res = await fetch(url, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(20000),
+    headers: {
+      "user-agent": UA,
+      accept:
+        "application/rss+xml, application/atom+xml, application/xml, text/xml, application/json;q=0.9, */*;q=0.5",
+      "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+    },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const buffer = Buffer.from(await res.arrayBuffer());
+  const contentType = res.headers.get("content-type") ?? "";
+  const charset =
+    /charset=([\w-]+)/i.exec(contentType)?.[1] ??
+    /encoding=["']([\w-]+)["']/i.exec(buffer.toString("latin1", 0, 300))?.[1] ??
+    "utf-8";
+  try {
+    return new TextDecoder(charset.toLowerCase()).decode(buffer);
+  } catch {
+    return buffer.toString("utf8");
+  }
+}
+
+function parseRss(xml, source) {
+  const doc = XML.parse(xml);
+  const entries = doc.rss?.channel?.item
+    ? asArray(doc.rss.channel.item)
+    : asArray(doc.feed?.entry);
+  const items = [];
+  for (const entry of entries) {
+    const title = stripHtml(nodeText(entry.title));
+    const link = pickLink(entry);
+    if (!title || !link) continue;
+    const description = stripHtml(
+      nodeText(
+        entry.description ??
+          entry.summary ??
+          entry["content:encoded"] ??
+          entry.content,
+      ),
+    );
+    items.push({
+      title,
+      url: normalizeUrl(link),
+      summary: description,
+      published_at: toIso(
+        nodeText(entry.pubDate ?? entry.published ?? entry.updated ?? entry["dc:date"]),
+      ),
+      source: source.name,
+      lang: source.lang,
+      weight: source.weight,
+    });
+  }
+  return items;
+}
+
+function parseHn(json, source) {
+  const data = JSON.parse(json);
+  const items = [];
+  for (const hit of asArray(data.hits)) {
+    const title = stripHtml(hit.title ?? "");
+    if (!title) continue;
+    const url = normalizeUrl(
+      hit.url ?? `https://news.ycombinator.com/item?id=${hit.objectID}`,
+    );
+    items.push({
+      title,
+      url,
+      summary: "",
+      published_at: toIso(hit.created_at),
+      source: source.name,
+      lang: "en",
+      weight: source.weight,
+    });
+  }
+  return items;
+}
+
+function parseJsonUpstream(json, source) {
+  const data = JSON.parse(json);
+  const items = [];
+  for (const item of asArray(data.items)) {
+    if (!item.title || !item.url) continue;
+    items.push({
+      title: stripHtml(item.title),
+      url: normalizeUrl(item.url),
+      summary: stripHtml(item.summary ?? item.description ?? ""),
+      published_at: toIso(item.published_at ?? item.publishedAt),
+      source: item.source ?? source.name,
+      lang: item.lang ?? source.lang,
+      weight: source.weight,
+    });
+  }
+  return items;
+}
+
+function relevant(item, source) {
+  if (source.filter === "all") return true;
+  return AI_KEYWORDS.test(`${item.title} ${item.summary}`);
+}
+
+function clusterItems(items) {
+  const clusters = [];
+  for (const item of items) {
+    item.hash = simhash(item.title);
+    let joined = false;
+    for (const cluster of clusters) {
+      if (
+        cluster.urls.has(item.url) ||
+        hammingDistance(cluster.hash, item.hash) <= 3
+      ) {
+        cluster.items.push(item);
+        cluster.urls.add(item.url);
+        joined = true;
+        break;
+      }
+    }
+    if (!joined) {
+      clusters.push({ hash: item.hash, urls: new Set([item.url]), items: [item] });
+    }
+  }
+  const now = Date.now();
+  return clusters.map((cluster) => {
+    const sources = new Set(cluster.items.map((item) => item.source));
+    const representative = cluster.items.reduce((best, current) =>
+      current.weight > best.weight ||
+      (current.weight === best.weight && current.summary.length > best.summary.length)
+        ? current
+        : best,
+    );
+    const publishedAt = cluster.items
+      .map((item) => new Date(item.published_at).getTime())
+      .sort((a, b) => a - b)[0];
+    const ageHours = Math.max(0, (now - publishedAt) / 3_600_000);
+    const heat =
+      cluster.items.reduce((sum, item) => sum + item.weight, 0) +
+      3 * Math.max(0, sources.size - 1) +
+      Math.exp(-ageHours / 18);
+    return {
+      id: crypto.createHash("sha1").update(representative.url).digest("hex").slice(0, 16),
+      title: representative.title,
+      url: representative.url,
+      summary: cluster.items
+        .map((item) => item.summary)
+        .sort((a, b) => b.length - a.length)[0],
+      source: representative.source,
+      sources: [...sources],
+      lang: representative.lang,
+      category: categorize(representative.title, representative.summary),
+      published_at: new Date(publishedAt).toISOString(),
+      heat: Number(heat.toFixed(2)),
+    };
+  });
+}
+
+function withinHours(items, hours) {
+  const cutoff = Date.now() - hours * 3_600_000;
+  return items.filter((item) => new Date(item.published_at).getTime() >= cutoff);
+}
+
+async function summarize(item) {
+  const base = process.env.SUMMARY_API_BASE?.replace(/\/$/, "");
+  const key = process.env.SUMMARY_API_KEY;
+  const model = process.env.SUMMARY_MODEL;
+  if (!base || !key || !model) return null;
+  const text = (item.summary || item.title).slice(0, 1200);
+  const res = await fetch(`${base}/chat/completions`, {
+    method: "POST",
+    signal: AbortSignal.timeout(30000),
+    headers: {
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.2,
+      max_tokens: 160,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是 AI 资讯编辑。把用户给出的标题与正文概括为不超过 80 个字的中文摘要，只输出摘要正文，不要引号与前缀。",
+        },
+        { role: "user", content: `标题：${item.title}\n正文：${text}` },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`summary HTTP ${res.status}`);
+  const data = await res.json();
+  const content = String(data.choices?.[0]?.message?.content ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return content ? [...content].slice(0, 80).join("") : null;
+}
+
+function truncate(text) {
+  return [...text.replace(/\s+/g, " ").trim()].slice(0, 80).join("");
+}
+
+async function buildDailyItems(items) {
+  let windowed = withinHours(items, 24);
+  if (windowed.length < 30) windowed = withinHours(items, 48);
+  windowed.sort((a, b) => b.heat - a.heat);
+  const hasApi = Boolean(
+    process.env.SUMMARY_API_BASE && process.env.SUMMARY_API_KEY && process.env.SUMMARY_MODEL,
+  );
+  let successCount = 0;
+  let failureCount = 0;
+
+  const queue = [...windowed];
+  const workers = Array.from({ length: hasApi ? 3 : 0 }, async () => {
+    while (queue.length) {
+      const item = queue.shift();
+      if (!item.summary) continue;
+      try {
+        const summary = await summarize(item);
+        if (summary) {
+          item.summary = summary;
+          item.summary_source = "server";
+          successCount++;
+          continue;
+        }
+        failureCount++;
+      } catch {
+        failureCount++;
+      }
+      item.summary = truncate(item.summary);
+      item.summary_source = "truncated";
+    }
+  });
+  await Promise.all(workers);
+  for (const item of windowed) {
+    if (item.summary_source) continue;
+    if (item.summary) {
+      item.summary = truncate(item.summary);
+      item.summary_source = "truncated";
+    } else {
+      item.summary_source = "none";
+    }
+  }
+
+  windowed.forEach((item, index) => {
+    item.headline = index < 3;
+  });
+  return {
+    items: windowed,
+    engine: hasApi ? (successCount > 0 ? "server-api" : "truncation") : "truncation",
+    apiStats: hasApi ? { success: successCount, failed: failureCount } : null,
+  };
+}
+
+function shanghaiDate(now = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+async function writeJson(file, data) {
+  const tmp = `${file}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(data, null, 1)}\n`, "utf8");
+  await rename(tmp, file);
+}
+
+async function collect() {
+  const sources = JSON.parse(await readFile(path.join(HERE, "sources.json"), "utf8"));
+  const all = [];
+  const health = [];
+  for (const source of sources) {
+    if (!source.enabled || !source.url) continue;
+    try {
+      const text = await fetchText(source.url);
+      const items =
+        source.kind === "hn"
+          ? parseHn(text, source)
+          : source.kind === "json"
+            ? parseJsonUpstream(text, source)
+            : parseRss(text, source);
+      if (!items.length) throw new Error("解析结果为空（源可能已改版或返回非 RSS 内容）");
+      const filtered = items.filter((item) => relevant(item, source));
+      all.push(...filtered);
+      health.push({ name: source.name, ok: true, items: filtered.length });
+    } catch (error) {
+      health.push({ name: source.name, ok: false, error: String(error.message ?? error) });
+    }
+  }
+  return { clusters: clusterItems(all), health };
+}
+
+async function buildHeadlines(clusters, health) {
+  const items = withinHours(clusters, 48)
+    .sort((a, b) => b.heat - a.heat)
+    .slice(0, 60)
+    .map((item) => ({ ...item, sources: undefined }));
+  const payload = {
+    schema_version: 1,
+    layer: "headlines",
+    generated_at: new Date().toISOString(),
+    sources_health: health,
+    items,
+  };
+  await writeJson(path.join(NEWS_DIR, "headlines.json"), payload);
+  console.log(`headlines: ${items.length} items, ${health.filter((h) => !h.ok).length} source failures`);
+}
+
+async function buildDaily(clusters, health) {
+  const { items, engine, apiStats } = await buildDailyItems(
+    clusters.map((item) => ({ ...item, sources: undefined })),
+  );
+  const editionDate = shanghaiDate();
+  const payload = {
+    schema_version: 1,
+    layer: "daily",
+    edition_date: editionDate,
+    generated_at: new Date().toISOString(),
+    summary_engine: engine,
+    summary_api_stats: apiStats,
+    sources_health: health,
+    items: items.map(({ sources, ...rest }) => rest),
+  };
+  await writeJson(path.join(NEWS_DIR, `daily-${editionDate}.json`), payload);
+  await writeJson(path.join(NEWS_DIR, "latest.json"), payload);
+  console.log(`daily: ${items.length} items (${engine}), edition ${editionDate}`);
+}
+
+async function main() {
+  await mkdir(NEWS_DIR, { recursive: true });
+  const { clusters, health } = await collect();
+  if (MODE === "headlines" || MODE === "all") await buildHeadlines(clusters, health);
+  if (MODE === "daily" || MODE === "all") await buildDaily(clusters, health);
+  await writeJson(path.join(NEWS_DIR, "sources-status.json"), {
+    generated_at: new Date().toISOString(),
+    sources_health: health,
+  });
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

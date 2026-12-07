@@ -1,0 +1,112 @@
+[
+  {
+    "name": "OpenAI News",
+    "kind": "rss",
+    "url": "https://openai.com/news/rss.xml",
+    "lang": "en",
+    "weight": 3,
+    "filter": "all",
+    "enabled": true
+  },
+  {
+    "name": "Google DeepMind",
+    "kind": "rss",
+    "url": "https://deepmind.google/blog/rss.xml",
+    "lang": "en",
+    "weight": 3,
+    "filter": "all",
+    "enabled": true
+  },
+  {
+    "name": "Google AI Blog",
+    "kind": "rss",
+    "url": "https://blog.google/innovation-and-ai/technology/ai/rss/",
+    "lang": "en",
+    "weight": 3,
+    "filter": "all",
+    "enabled": true
+  },
+  {
+    "name": "TechCrunch AI",
+    "kind": "rss",
+    "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+    "lang": "en",
+    "weight": 2,
+    "filter": "all",
+    "enabled": true
+  },
+  {
+    "name": "The Verge AI",
+    "kind": "rss",
+    "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml",
+    "lang": "en",
+    "weight": 2,
+    "filter": "all",
+    "enabled": true
+  },
+  {
+    "name": "机器之心",
+    "kind": "rss",
+    "url": "https://www.jiqizhixin.com/rss",
+    "lang": "zh",
+    "weight": 3,
+    "filter": "all",
+    "enabled": false,
+    "note": "RSS 已失效（302 到数据服务页/反爬页），待换源"
+  },
+  {
+    "name": "量子位",
+    "kind": "rss",
+    "url": "https://www.qbitai.com/feed",
+    "lang": "zh",
+    "weight": 3,
+    "filter": "all",
+    "enabled": true
+  },
+  {
+    "name": "IT之家",
+    "kind": "rss",
+    "url": "https://www.ithome.com/rss/",
+    "lang": "zh",
+    "weight": 2,
+    "filter": "ai",
+    "enabled": true
+  },
+  {
+    "name": "36氪",
+    "kind": "rss",
+    "url": "https://36kr.com/feed",
+    "lang": "zh",
+    "weight": 2,
+    "filter": "ai",
+    "enabled": false,
+    "note": "RSS 已失效（302 到数据服务页/反爬页），待换源"
+  },
+  {
+    "name": "Hugging Face Blog",
+    "kind": "rss",
+    "url": "https://huggingface.co/blog/feed.xml",
+    "lang": "en",
+    "weight": 2,
+    "filter": "all",
+    "enabled": true
+  },
+  {
+    "name": "Hacker News AI",
+    "kind": "hn",
+    "url": "https://hn.algolia.com/api/v1/search_by_date?query=AI&tags=story&hitsPerPage=50",
+    "lang": "en",
+    "weight": 1,
+    "filter": "ai",
+    "enabled": true
+  },
+  {
+    "name": "聚合上游",
+    "kind": "json",
+    "url": "",
+    "lang": "zh",
+    "weight": 2,
+    "filter": "all",
+    "enabled": false
+  }
+]
