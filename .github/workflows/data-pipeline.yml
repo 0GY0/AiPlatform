@@ -2,8 +2,14 @@ name: Data Pipeline
 
 on:
   schedule:
+    # GitHub 对低活跃仓库的 schedule 会延迟甚至丢跑；累积式部署保证任一单层运行不会抹掉其它层端点
     - cron: "0 */2 * * *"
     - cron: "30 23 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "services/**"
+      - ".github/workflows/data-pipeline.yml"
   workflow_dispatch:
     inputs:
       mode:
@@ -17,13 +23,30 @@ permissions:
 
 concurrency:
   group: data-pipeline
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Seed data from live site (cumulative deploy)
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          base="https://${owner}.github.io/${{ github.event.repository.name }}"
+          mkdir -p data/news data/models
+          for f in news/headlines.json news/latest.json news/sources-status.json models/latest.json; do
+            if curl -fsS --retry 2 --max-time 60 "$base/$f" -o "data/$f"; then
+              echo "seeded $f"
+            else
+              echo "skip $f (not published yet)"
+            fi
+          done
+          for i in 0 1 2 3 4 5 6; do
+            d=$(TZ=Asia/Shanghai date -d "-$i day" +%F)
+            curl -fsS --max-time 60 "$base/news/daily-$d.json" -o "data/news/daily-$d.json" \
+              || echo "skip daily-$d (not published)"
+          done
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -36,6 +59,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "mode=${{ github.event.inputs.mode }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            echo "mode=all" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.event.schedule }}" = "30 23 * * *" ]; then
             echo "mode=daily" >> "$GITHUB_OUTPUT"
           else
