@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   accountAdd,
@@ -23,6 +24,12 @@ import {
 } from "../../ipc/quota";
 import { formatDateTime } from "../../lib/format";
 import ModelPicks from "../../components/ModelPicks";
+import { useConfirm } from "../../components/ConfirmDialog";
+import {
+  launcherLaunch,
+  launcherList,
+  type LauncherApp,
+} from "../../ipc/launcher";
 
 const GROUP_LABELS: Record<string, string> = {
   A: "AI 编程",
@@ -67,6 +74,7 @@ interface ConsentFormState {
 }
 
 export default function QuotaPage() {
+  const navigate = useNavigate();
   const [overview, setOverview] = useState<QuotaOverview | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [accountForm, setAccountForm] = useState<AccountFormState | null>(null);
@@ -77,6 +85,8 @@ export default function QuotaPage() {
   );
   const [busy, setBusy] = useState<string | null>(null);
   const [runs, setRuns] = useState<ClaimRun[] | null>(null);
+  const [apps, setApps] = useState<LauncherApp[]>([]);
+  const { confirm, dialog: confirmDialog } = useConfirm();
 
   const load = useCallback(async () => {
     try {
@@ -95,6 +105,11 @@ export default function QuotaPage() {
       .catch((error) => {
         if (alive) setNotice(String(error));
       });
+    launcherList()
+      .then((list) => {
+        if (alive) setApps(list);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -110,6 +125,28 @@ export default function QuotaPage() {
     }
     return [...byGroup.entries()];
   }, [platforms]);
+
+  const clientByPlatform = useMemo(() => {
+    const map = new Map<string, LauncherApp>();
+    for (const app of apps) {
+      if (app.platformId && !map.has(app.platformId)) {
+        map.set(app.platformId, app);
+      }
+    }
+    return map;
+  }, [apps]);
+
+  const launchClient = async (platform: QuotaPlatform, app: LauncherApp) => {
+    setBusy(`launch:${platform.id}`);
+    try {
+      await launcherLaunch(app.id);
+      setNotice(`已启动 ${app.name}，请在客户端内手动签到 / 领取`);
+    } catch (error) {
+      setNotice(String(error));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const pendingItems = useMemo(
     () =>
@@ -136,7 +173,15 @@ export default function QuotaPage() {
   };
 
   const removeAccount = async (account: QuotaAccount) => {
-    if (!window.confirm(`删除账号「${account.label}」及其余额记录？`)) return;
+    if (
+      !(await confirm({
+        title: "删除账号",
+        message: `删除账号「${account.label}」及其余额记录？`,
+        confirmLabel: "删除",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await accountDelete(account.id);
       await load();
@@ -224,7 +269,14 @@ export default function QuotaPage() {
   };
 
   const revokeConsent = async (account: QuotaAccount) => {
-    if (!window.confirm(`撤销「${account.label}」的自动领取授权？撤销后仅保留监控提醒。`))
+    if (
+      !(await confirm({
+        title: "撤销授权",
+        message: `撤销「${account.label}」的自动领取授权？撤销后仅保留监控提醒。`,
+        confirmLabel: "撤销",
+        danger: true,
+      }))
+    )
       return;
     try {
       await accountRevoke(account.id);
@@ -254,9 +306,12 @@ export default function QuotaPage() {
   const runClaim = async (account: QuotaAccount, dryRun: boolean) => {
     if (
       !dryRun &&
-      !window.confirm(
-        `对「${account.label}」发起真实领取？这是写操作，可能违反平台服务条款，存在封号/限制风险。`,
-      )
+      !(await confirm({
+        title: "真实领取确认",
+        message: `对「${account.label}」发起真实领取？这是写操作，可能违反平台服务条款，存在封号/限制风险。`,
+        confirmLabel: "确认领取",
+        danger: true,
+      }))
     )
       return;
     setBusy(`claim:${account.id}:${dryRun}`);
@@ -272,13 +327,27 @@ export default function QuotaPage() {
   };
 
   const runAll = async (dryRun: boolean) => {
-    if (
-      !dryRun &&
-      !window.confirm(
-        "对所有已授权账号发起真实领取？这是写操作，可能违反平台服务条款，存在封号/限制风险。",
+    if (!dryRun) {
+      const due = platforms
+        .flatMap((platform) => platform.accounts)
+        .filter(
+          (account) =>
+            account.consentAt && account.enabled && !account.claimedToday,
+        );
+      if (due.length === 0) {
+        setNotice("没有已授权且今日待领的账号，无需发起真实领取。");
+        return;
+      }
+      if (
+        !(await confirm({
+          title: "一键领取确认",
+          message: `将对 ${due.length} 个已授权账号发起真实领取？这是写操作，可能违反平台服务条款，存在封号/限制风险。`,
+          confirmLabel: "确认领取",
+          danger: true,
+        }))
       )
-    )
-      return;
+        return;
+    }
     setBusy(`all:${dryRun}`);
     try {
       const list = await claimAll(dryRun);
@@ -365,10 +434,13 @@ export default function QuotaPage() {
           <span className="stat-num">{overview?.stats.upcoming7 ?? 0}</span>
           <span className="stat-label">7 天内到期</span>
         </div>
-        <div className="stat-card">
+        <button
+          className="stat-card stat-link"
+          onClick={() => navigate("/notifications")}
+        >
           <span className="stat-num">{overview?.stats.unread ?? 0}</span>
-          <span className="stat-label">未读提醒</span>
-        </div>
+          <span className="stat-label">未读提醒 ↗</span>
+        </button>
       </div>
 
       <ModelPicks title="额度性价比参考 · 本月额度可跑的模型" />
@@ -453,19 +525,41 @@ export default function QuotaPage() {
                     </span>
                   </div>
                 )}
-                {platform.adapterKind === "monitor" && platform.activityUrl && (
+                {(clientByPlatform.has(platform.id) || platform.activityUrl) && (
                   <div className="adapter-row">
-                    <button
-                      className="btn ghost small"
-                      onClick={() =>
-                        void openUrl(platform.activityUrl).catch((error) =>
-                          setNotice(String(error)),
-                        )
-                      }
-                    >
-                      去官网领取 / 查看
-                    </button>
-                    <span className="hint">该平台暂不支持自动领取，仅监控提醒</span>
+                    {clientByPlatform.has(platform.id) && (
+                      <button
+                        className="btn primary small"
+                        disabled={busy !== null}
+                        onClick={() =>
+                          void launchClient(
+                            platform,
+                            clientByPlatform.get(platform.id)!,
+                          )
+                        }
+                      >
+                        {busy === `launch:${platform.id}`
+                          ? "启动中…"
+                          : "打开客户端"}
+                      </button>
+                    )}
+                    {platform.activityUrl && (
+                      <button
+                        className="btn ghost small"
+                        onClick={() =>
+                          void openUrl(platform.activityUrl).catch((error) =>
+                            setNotice(String(error)),
+                          )
+                        }
+                      >
+                        去官网领取 / 查看
+                      </button>
+                    )}
+                    <span className="hint">
+                      {clientByPlatform.has(platform.id)
+                        ? "启动本机客户端，手动签到 / 领取"
+                        : "未检测到本机客户端 · 去官网手动领取"}
+                    </span>
                   </div>
                 )}
                 {platform.accounts.length === 0 && (
@@ -914,6 +1008,8 @@ export default function QuotaPage() {
           </div>
         </div>
       )}
+
+      {confirmDialog}
     </section>
   );
 }

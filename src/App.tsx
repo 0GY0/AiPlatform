@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import BrandMark from "./components/BrandMark";
+import NavIcon from "./components/NavIcon";
 import CalendarPage from "./pages/calendar";
 import ClipboardPage from "./pages/clipboard";
 import FavoritesPage from "./pages/favorites";
@@ -65,9 +67,11 @@ function MainApp() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark" />
-          <span className="brand-name">AiPlatform</span>
-          <span className="brand-sub">工作台</span>
+          <BrandMark size={30} />
+          <span className="brand-text">
+            <span className="brand-name">AiPlatform</span>
+            <span className="brand-sub">AI 工作台</span>
+          </span>
         </div>
         <nav className="sidebar-nav">
           {NAV_ITEMS.map((item) => (
@@ -79,7 +83,7 @@ function MainApp() {
                 isActive ? "nav-item active" : "nav-item"
               }
             >
-              <span className="nav-dot" />
+              <NavIcon name={item.key} />
               {item.label}
             </NavLink>
           ))}
@@ -91,14 +95,14 @@ function MainApp() {
               isActive ? "nav-item active" : "nav-item"
             }
           >
-            <span className="nav-dot" />
+            <NavIcon name="notifications" />
             通知
             {unread > 0 && <span className="count-badge">{unread}</span>}
           </NavLink>
         </div>
         <footer className="sidebar-footer">
           <span>v{version ?? "—"}</span>
-          <span>P7</span>
+          <span>P8</span>
         </footer>
       </aside>
       <main className="content">

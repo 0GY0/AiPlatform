@@ -10,6 +10,8 @@ export interface NewsItem {
   publishedAt: string | null;
   heat: number;
   headline: boolean;
+  image: string | null;
+  video: string | null;
   favoriteId: number | null;
 }
 

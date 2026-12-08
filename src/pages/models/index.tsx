@@ -32,7 +32,7 @@ const SORT_LABELS: Record<SortKey, string> = {
   context: "上下文",
 };
 
-const DIM_COLORS = ["#5b8cff", "#e8743b", "#3bb273"];
+const DIM_COLORS = ["#2f5bff", "#d9662e", "#2f9e6e"];
 
 export default function ModelsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -446,7 +446,7 @@ function RadarChart({
           cy={center}
           r={(level / 100) * radius}
           fill="none"
-          stroke="rgba(255,255,255,0.12)"
+          stroke="rgba(20,24,40,0.12)"
         />
       ))}
       {dims.map((dim, index) => {
@@ -454,11 +454,15 @@ function RadarChart({
         const [lx, ly] = point(index, 118);
         return (
           <g key={dim.key}>
-            <line x1={center} y1={center} x2={x} y2={y} stroke="rgba(255,255,255,0.12)" />
+            <line x1={center} y1={center} x2={x} y2={y} stroke="rgba(20,24,40,0.12)" />
             <text
               x={lx}
               y={ly}
-              fill={weights[dim.key] ? "rgba(235,238,245,0.9)" : "rgba(235,238,245,0.4)"}
+              fill={
+                weights[dim.key]
+                  ? "rgba(20,24,40,0.82)"
+                  : "rgba(20,24,40,0.42)"
+              }
               fontSize={10}
               textAnchor="middle"
               dominantBaseline="middle"

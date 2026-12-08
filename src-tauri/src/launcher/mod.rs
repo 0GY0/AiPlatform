@@ -338,6 +338,62 @@ pub fn list(conn: &Connection) -> Result<Vec<LauncherAppDto>, String> {
         .collect())
 }
 
+#[cfg(windows)]
+fn shell_open(path: &str) -> Result<(), String> {
+    let file: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let code = unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::PCWSTR(verb.as_ptr()),
+            windows::core::PCWSTR(file.as_ptr()),
+            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    };
+    if code.0 as isize <= 32 {
+        return Err(format!("启动失败：ShellExecute 返回 {}", code.0 as isize));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn resolve_lnk(path: &str) -> Result<(String, String, String), String> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        IPersistFile, STGM,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{Interface, PCWSTR};
+
+    fn decode(buf: &[u16]) -> String {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..end])
+    }
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
+            .map_err(|error| error.to_string())?;
+        let persist: IPersistFile = link.cast().map_err(|error| error.to_string())?;
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        persist
+            .Load(PCWSTR(wide.as_ptr()), STGM(0))
+            .map_err(|error| error.to_string())?;
+        let mut target = [0u16; 1024];
+        link.GetPath(&mut target, std::ptr::null_mut(), 0)
+            .map_err(|error| error.to_string())?;
+        let mut args = [0u16; 1024];
+        link.GetArguments(&mut args)
+            .map_err(|error| error.to_string())?;
+        let mut workdir = [0u16; 1024];
+        link.GetWorkingDirectory(&mut workdir)
+            .map_err(|error| error.to_string())?;
+        Ok((decode(&target), decode(&args), decode(&workdir)))
+    }
+}
+
 pub fn launch(conn: &Connection, id: i64) -> Result<(), String> {
     let (path, args, kind): (String, String, String) = conn
         .query_row(
@@ -346,14 +402,32 @@ pub fn launch(conn: &Connection, id: i64) -> Result<(), String> {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|_| "应用不存在，请重新扫描".to_string())?;
-    let spawn = if kind == "exe" {
+    if kind == "exe" {
         std::process::Command::new(&path)
             .args(args.split_whitespace())
             .spawn()
+            .map_err(|error| format!("启动失败：{error}"))?;
+    } else if path.to_lowercase().ends_with(".url") {
+        shell_open(&path)?;
     } else {
-        std::process::Command::new("explorer").arg(&path).spawn()
-    };
-    spawn.map_err(|error| format!("启动失败：{error}"))?;
+        // .lnk 交给 shell "open" 可能被解析成文件夹窗口；解析出真实目标 exe 后直接 spawn 才等价双击
+        match resolve_lnk(&path) {
+            Ok((target, lnk_args, workdir)) if !target.is_empty() => {
+                if !Path::new(&target).is_file() {
+                    return Err(format!("快捷方式目标不存在：{target}"));
+                }
+                let mut command = std::process::Command::new(&target);
+                command.args(lnk_args.split_whitespace());
+                if !workdir.is_empty() && Path::new(&workdir).is_dir() {
+                    command.current_dir(&workdir);
+                }
+                command
+                    .spawn()
+                    .map_err(|error| format!("启动失败：{error}"))?;
+            }
+            _ => shell_open(&path)?,
+        }
+    }
     conn.execute(
         "UPDATE app_entry SET last_launched_at = ?2 WHERE id = ?1",
         params![id, chrono::Utc::now().to_rfc3339()],

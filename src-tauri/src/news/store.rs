@@ -15,6 +15,8 @@ pub struct StoredItem {
     pub heat: f64,
     pub headline: bool,
     pub lang: String,
+    pub image: Option<String>,
+    pub video: Option<String>,
 }
 
 pub struct EditionRecord {
@@ -49,8 +51,8 @@ pub fn replace_edition(conn: &mut Connection, edition: &EditionRecord) -> rusqli
     {
         let mut stmt = tx.prepare(
             "INSERT INTO news_item
-             (edition_date, url, title, summary, summary_source, source, category, published_at, heat, headline, lang)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             (edition_date, url, title, summary, summary_source, source, category, published_at, heat, headline, lang, image, video)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )?;
         for item in &edition.items {
             stmt.execute(params![
@@ -65,6 +67,8 @@ pub fn replace_edition(conn: &mut Connection, edition: &EditionRecord) -> rusqli
                 item.heat,
                 item.headline as i64,
                 item.lang,
+                item.image,
+                item.video,
             ])?;
         }
     }
@@ -102,7 +106,7 @@ pub fn get_edition(conn: &Connection, edition_date: &str) -> rusqlite::Result<Op
     };
     let mut stmt = conn.prepare(
         "SELECT n.url, n.title, n.summary, n.summary_source, n.source, n.category,
-                n.published_at, n.heat, n.headline, f.id
+                n.published_at, n.heat, n.headline, n.image, n.video, f.id
          FROM news_item n
          LEFT JOIN news_favorite f ON f.url = n.url
          WHERE n.edition_date = ?1
@@ -121,7 +125,9 @@ pub fn get_edition(conn: &Connection, edition_date: &str) -> rusqlite::Result<Op
                 published_at: row.get(6)?,
                 heat: row.get(7)?,
                 headline: row.get::<_, i64>(8)? != 0,
-                favorite_id: row.get(9)?,
+                image: row.get(9)?,
+                video: row.get(10)?,
+                favorite_id: row.get(11)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

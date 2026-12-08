@@ -134,6 +134,8 @@ mod tests {
             heat: None,
             headline: None,
             lang: None,
+            image: None,
+            video: None,
         }
     }
 

@@ -162,6 +162,10 @@ CREATE TABLE app_entry (
   last_seen_at TEXT NOT NULL
 );
 "#,
+    r#"
+ALTER TABLE news_item ADD COLUMN image TEXT;
+ALTER TABLE news_item ADD COLUMN video TEXT;
+"#,
 ];
 
 pub fn init(app: &AppHandle) -> rusqlite::Result<Db> {

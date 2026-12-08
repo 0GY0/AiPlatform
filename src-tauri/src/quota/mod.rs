@@ -112,7 +112,12 @@ const ADAPTER_META: &[(&str, &str, &str, &str)] = &[
         "minimaxi.com",
         "https://agent.minimaxi.com/",
     ),
-    ("workbuddy", "monitor", "", ""),
+    (
+        "workbuddy",
+        "monitor",
+        "workbuddy.cn",
+        "https://workbuddy.cn/",
+    ),
     ("trae_cn", "monitor", "trae.cn", "https://www.trae.cn/"),
     ("doubao", "monitor", "doubao.com", "https://www.doubao.com/"),
     (

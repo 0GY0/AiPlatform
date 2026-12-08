@@ -56,6 +56,10 @@ pub struct RemoteItem {
     pub headline: Option<bool>,
     #[serde(default)]
     pub lang: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub video: Option<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -70,6 +74,8 @@ pub struct NewsItemDto {
     pub published_at: Option<String>,
     pub heat: f64,
     pub headline: bool,
+    pub image: Option<String>,
+    pub video: Option<String>,
     pub favorite_id: Option<i64>,
 }
 
@@ -314,6 +320,8 @@ async fn prepare(app: &AppHandle, force: bool) -> Result<(), String> {
                 heat: item.heat.unwrap_or(0.0),
                 headline: item.headline.unwrap_or(false),
                 lang: item.lang.unwrap_or_default(),
+                image: item.image,
+                video: item.video,
             }
         })
         .collect();

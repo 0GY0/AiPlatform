@@ -86,6 +86,132 @@ function pickLink(entry) {
   return String(chosen?.["@_href"] ?? chosen?.["#text"] ?? "").trim();
 }
 
+const IMAGE_EXT = /\.(?:jpe?g|png|webp|gif|avif)(?:[?#]|$)/i;
+const VIDEO_EXT = /\.(?:mp4|webm|m3u8|mov)(?:[?#]|$)/i;
+
+function rawText(value) {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(rawText).join(" ");
+  if (typeof value === "object") {
+    if (value.__cdata != null) return String(value.__cdata);
+    if (value["#text"] != null) return String(value["#text"]);
+  }
+  return "";
+}
+
+function attr(node, key) {
+  if (node == null) return "";
+  if (Array.isArray(node)) return attr(node[0], key);
+  if (typeof node !== "object") return key === "href" ? String(node) : "";
+  const direct = node[`@_${key}`];
+  if (direct != null) return String(direct);
+  if (key === "url" && node.href != null) return rawText(node.href);
+  return node[key] != null ? rawText(node[key]) : "";
+}
+
+function absoluteMedia(raw, base) {
+  const text = decodeEntities(String(raw ?? "").trim());
+  if (!text || /^data:/i.test(text)) return "";
+  try {
+    const url = new URL(text, base || undefined);
+    return /^https?:$/.test(url.protocol) ? url.toString() : "";
+  } catch {
+    return "";
+  }
+}
+
+function isVideoLink(raw) {
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.replace(/^www\./i, "").toLowerCase();
+    const path = url.pathname.toLowerCase();
+    if (host === "youtu.be") return true;
+    if (host.endsWith("youtube.com")) {
+      return /\/(watch|shorts|embed|live|v)\b/.test(path);
+    }
+    if (host.endsWith("bilibili.com")) return /\/video\//.test(path);
+    if (host.endsWith("vimeo.com")) return /^\/\d+/.test(path);
+    if (host.endsWith("douyin.com") || host.endsWith("ixigua.com")) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function mediaNodes(entry) {
+  const out = [];
+  const walk = (value, hint) => {
+    for (const node of asArray(value)) {
+      if (!node || typeof node !== "object") continue;
+      if (node["@_url"] || node["@_href"]) out.push({ node, hint });
+      for (const key of ["media:content", "media:thumbnail", "media:group", "media:community"]) {
+        if (node[key] != null) walk(node[key], key === "media:thumbnail" ? "thumbnail" : hint);
+      }
+    }
+  };
+  for (const key of ["media:content", "media:thumbnail", "media:group", "itunes:image", "image", "enclosure"]) {
+    const hint = key === "media:thumbnail" || key === "itunes:image" ? "thumbnail" : key;
+    walk(entry[key], hint);
+  }
+  for (const link of asArray(entry.link)) {
+    if (link && typeof link === "object" && link["@_rel"] === "enclosure") {
+      out.push({ node: link, hint: "enclosure" });
+    }
+  }
+  return out;
+}
+
+function imageFromHtml(value, base) {
+  const html = rawText(value);
+  const match =
+    /<img\b[^>]*?\s(?:data-src|data-original|data-lazy-src|src)\s*=\s*["']([^"']+)["']/i.exec(html);
+  return match ? absoluteMedia(match[1], base) : "";
+}
+
+function videoFromHtml(value, base) {
+  const html = rawText(value);
+  const match = /<video\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']/i.exec(html);
+  return match ? absoluteMedia(match[1], base) : "";
+}
+
+function extractMedia(entry, link) {
+  let image = "";
+  let video = "";
+  for (const { node, hint } of mediaNodes(entry)) {
+    const raw = node["@_url"] ?? node["@_href"] ?? "";
+    const url = absoluteMedia(raw, link);
+    if (!url) continue;
+    const type = `${node["@_type"] ?? ""} ${node["@_medium"] ?? ""}`.toLowerCase();
+    const width = Number(node["@_width"]);
+    const height = Number(node["@_height"]);
+    const tooSmall = (width > 0 && width < 80) || (height > 0 && height < 80);
+    if (!video && (type.includes("video") || VIDEO_EXT.test(url) || (hint === "content" && isVideoLink(url)))) {
+      video = url;
+    }
+    if (
+      !image &&
+      !tooSmall &&
+      (hint === "thumbnail" || type.includes("image") || IMAGE_EXT.test(url))
+    ) {
+      image = url;
+    }
+  }
+  const htmlFields = [
+    entry["content:encoded"],
+    entry.content,
+    entry.description,
+    entry.summary,
+  ];
+  for (const field of htmlFields) {
+    if (!image) image = imageFromHtml(field, link);
+    if (!video) video = videoFromHtml(field, link);
+    if (image && video) break;
+  }
+  if (!video && isVideoLink(link)) video = link;
+  return { image: image || null, video: video || null };
+}
+
 function normalizeUrl(raw) {
   try {
     const url = new URL(String(raw).trim());
@@ -189,12 +315,15 @@ function parseRss(xml, source) {
     const title = stripHtml(nodeText(entry.title));
     const link = pickLink(entry);
     if (!title || !link) continue;
+    const media = extractMedia(entry, link);
+    const group = asArray(entry["media:group"])[0];
     const description = stripHtml(
       nodeText(
         entry.description ??
           entry.summary ??
           entry["content:encoded"] ??
-          entry.content,
+          entry.content ??
+          group?.["media:description"],
       ),
     );
     items.push({
@@ -207,6 +336,8 @@ function parseRss(xml, source) {
       source: source.name,
       lang: source.lang,
       weight: source.weight,
+      image: media.image,
+      video: media.video,
     });
   }
   return items;
@@ -229,6 +360,8 @@ function parseHn(json, source) {
       source: source.name,
       lang: "en",
       weight: source.weight,
+      image: null,
+      video: null,
     });
   }
   return items;
@@ -239,14 +372,37 @@ function parseJsonUpstream(json, source) {
   const items = [];
   for (const item of asArray(data.items)) {
     if (!item.title || !item.url) continue;
+    const link = normalizeUrl(item.url);
+    const image = [
+      item.image,
+      item.image_url,
+      item.imageUrl,
+      item.thumbnail,
+      item.thumbnail_url,
+      item.picture,
+      item.cover,
+      item.media?.image,
+    ]
+      .map((value) => absoluteMedia(value, link))
+      .find(Boolean);
+    const video = [
+      item.video,
+      item.video_url,
+      item.videoUrl,
+      item.media?.video,
+    ]
+      .map((value) => absoluteMedia(value, link))
+      .find(Boolean);
     items.push({
       title: stripHtml(item.title),
-      url: normalizeUrl(item.url),
+      url: link,
       summary: stripHtml(item.summary ?? item.description ?? ""),
       published_at: toIso(item.published_at ?? item.publishedAt),
       source: item.source ?? source.name,
       lang: item.lang ?? source.lang,
       weight: source.weight,
+      image: image ?? null,
+      video: video ?? (isVideoLink(link) ? link : null),
     });
   }
   return items;
@@ -307,6 +463,8 @@ function clusterItems(items) {
       category: categorize(representative.title, representative.summary),
       published_at: new Date(publishedAt).toISOString(),
       heat: Number(heat.toFixed(2)),
+      image: representative.image || cluster.items.find((item) => item.image)?.image || null,
+      video: representative.video || cluster.items.find((item) => item.video)?.video || null,
     };
   });
 }
@@ -453,7 +611,7 @@ async function buildHeadlines(clusters, health) {
     .slice(0, 60)
     .map((item) => ({ ...item, sources: undefined }));
   const payload = {
-    schema_version: 1,
+    schema_version: 2,
     layer: "headlines",
     generated_at: new Date().toISOString(),
     sources_health: health,
@@ -469,7 +627,7 @@ async function buildDaily(clusters, health) {
   );
   const editionDate = shanghaiDate();
   const payload = {
-    schema_version: 1,
+    schema_version: 2,
     layer: "daily",
     edition_date: editionDate,
     generated_at: new Date().toISOString(),
@@ -494,7 +652,11 @@ async function main() {
   });
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+export { parseJsonUpstream, parseRss };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+}

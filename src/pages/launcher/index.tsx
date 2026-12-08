@@ -9,11 +9,13 @@ import {
 } from "../../ipc/launcher";
 import { formatDateTime } from "../../lib/format";
 import ModelPicks from "../../components/ModelPicks";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 export default function LauncherPage() {
   const [apps, setApps] = useState<LauncherApp[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const { confirm, dialog: confirmDialog } = useConfirm();
   const [form, setForm] = useState<{ name: string; path: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -97,7 +99,15 @@ export default function LauncherPage() {
   };
 
   const remove = async (app: LauncherApp) => {
-    if (!window.confirm(`从启动器移除「${app.name}」？（不会卸载软件）`)) return;
+    if (
+      !(await confirm({
+        title: "移除应用",
+        message: `从启动器移除「${app.name}」？（不会卸载软件）`,
+        confirmLabel: "移除",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await launcherRemove(app.id);
       await load();
@@ -237,6 +247,8 @@ export default function LauncherPage() {
           </div>
         </div>
       )}
+
+      {confirmDialog}
     </section>
   );
 }

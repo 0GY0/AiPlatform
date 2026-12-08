@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useConfirm } from "../../components/ConfirmDialog";
 import {
   expiryAdd,
   expiryDelete,
@@ -18,10 +19,10 @@ const KIND_LABELS: Record<ExpiryKind, string> = {
 };
 
 const KIND_COLORS: Record<ExpiryKind, string> = {
-  credit_batch: "#6d8bff",
-  membership: "#4ade80",
-  trial: "#ffd479",
-  renewal: "#ff9aa4",
+  credit_batch: "#2f5bff",
+  membership: "#16a34a",
+  trial: "#d99f00",
+  renewal: "#d92d3f",
 };
 
 const OFFSET_OPTIONS = [7, 3, 1, 0];
@@ -58,6 +59,7 @@ export default function CalendarPage() {
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [form, setForm] = useState<ExpiryFormState | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const { confirm, dialog: confirmDialog } = useConfirm();
 
   const load = useCallback(async () => {
     try {
@@ -176,7 +178,15 @@ export default function CalendarPage() {
   };
 
   const remove = async (item: Expiry) => {
-    if (!window.confirm(`删除到期事项「${item.title}」？`)) return;
+    if (
+      !(await confirm({
+        title: "删除到期事项",
+        message: `删除到期事项「${item.title}」？`,
+        confirmLabel: "删除",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await expiryDelete(item.id);
       await load();
@@ -432,6 +442,8 @@ export default function CalendarPage() {
           </div>
         </div>
       )}
+
+      {confirmDialog}
     </section>
   );
 }

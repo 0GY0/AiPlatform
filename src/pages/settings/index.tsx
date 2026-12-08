@@ -21,11 +21,13 @@ import {
   type UpdateStatus,
 } from "../../ipc/app";
 import { formatDateTime } from "../../lib/format";
+import { useConfirm } from "../../components/ConfirmDialog";
 
 export default function SettingsPage() {
   const [settings, setSettings] = useState<QuotaSettingsData | null>(null);
   const [platforms, setPlatforms] = useState<QuotaPlatform[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const { confirm, dialog: confirmDialog } = useConfirm();
   const [confirmText, setConfirmText] = useState("");
   const [exportPath, setExportPath] = useState<string | null>(null);
   const [hotkey, setHotkey] = useState<HotkeyStatus | null>(null);
@@ -149,7 +151,14 @@ export default function SettingsPage() {
   };
 
   const installUpdate = async () => {
-    if (!window.confirm("下载并安装新版本？安装完成后应用会自动重启。")) return;
+    if (
+      !(await confirm({
+        title: "安装更新",
+        message: "下载并安装新版本？安装完成后应用会自动重启。",
+        confirmLabel: "安装",
+      }))
+    )
+      return;
     setUpdateBusy(true);
     try {
       const message = await updateInstall();
@@ -162,7 +171,15 @@ export default function SettingsPage() {
   };
 
   const revoke = async (accountId: number, label: string) => {
-    if (!window.confirm(`撤销「${label}」的自动领取授权？`)) return;
+    if (
+      !(await confirm({
+        title: "撤销授权",
+        message: `撤销「${label}」的自动领取授权？`,
+        confirmLabel: "撤销",
+        danger: true,
+      }))
+    )
+      return;
     try {
       await accountRevoke(accountId);
       await loadPlatforms();
@@ -427,6 +444,8 @@ export default function SettingsPage() {
           </div>
         </div>
       </section>
+
+      {confirmDialog}
     </section>
   );
 }

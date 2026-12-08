@@ -89,7 +89,8 @@
     "lang": "en",
     "weight": 2,
     "filter": "all",
-    "enabled": true
+    "enabled": false,
+    "note": "国内网络持续超时（连续两轮 fetch failed），待换国内可达镜像源后开启"
   },
   {
     "name": "Hacker News AI",
