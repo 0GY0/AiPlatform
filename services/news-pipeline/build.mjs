@@ -669,6 +669,12 @@ function activityId(url) {
   return crypto.createHash("sha1").update(url).digest("hex").slice(0, 16);
 }
 
+const CHECKIN_TITLE = /每日(?:领取|签到|打卡)|签到(?:领|送|得|有礼|福利|赢)|打卡(?:领|送|得|赢)/;
+
+function isCheckinActivity(title) {
+  return CHECKIN_TITLE.test(title);
+}
+
 async function fetchDiscourseActivities(source, today) {
   const data = JSON.parse(await fetchText(source.url));
   const topics = asArray(data?.topic_list?.topics);
@@ -771,14 +777,15 @@ async function collectActivities(today) {
   const health = [];
   for (const source of sources) {
     try {
-      const items =
+      const items = (
         source.kind === "discourse"
           ? await fetchDiscourseActivities(source, today)
           : source.kind === "qoder-events"
             ? await fetchQoderActivities(source, today)
             : source.kind === "static"
               ? staticActivities(source)
-              : [];
+              : []
+      ).filter((item) => !isCheckinActivity(item.title));
       activities.push(...items);
       health.push({ name: source.name, ok: true, items: items.length });
     } catch (error) {
@@ -845,7 +852,7 @@ async function main() {
   });
 }
 
-export { parseJsonUpstream, parseRss, categorize, parseDateRange };
+export { parseJsonUpstream, parseRss, categorize, parseDateRange, isCheckinActivity };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
