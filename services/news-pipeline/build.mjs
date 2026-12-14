@@ -785,7 +785,7 @@ async function collectActivities(today) {
             : source.kind === "static"
               ? staticActivities(source)
               : []
-      ).filter((item) => !isCheckinActivity(item.title));
+      ).filter((item) => !isCheckinActivity(item.title) && Boolean(item.expires_at));
       activities.push(...items);
       health.push({ name: source.name, ok: true, items: items.length });
     } catch (error) {
