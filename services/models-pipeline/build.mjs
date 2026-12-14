@@ -17,15 +17,15 @@ const ARENA_PAGE = `https://huggingface.co/datasets/${ARENA_DATASET}`;
 const REVISION = "main";
 
 const DIMENSIONS = [
-  { key: "overall", label: "通用", table: "text", category: "overall" },
-  { key: "chinese", label: "中文", table: "text", category: "chinese" },
-  { key: "coding", label: "代码", table: "text", category: "coding" },
-  { key: "math", label: "推理/数学", table: "text", category: "math" },
-  { key: "writing", label: "写作", table: "text", category: "creative_writing" },
-  { key: "instruction", label: "指令遵循", table: "text", category: "instruction_following" },
-  { key: "long_context", label: "长上下文", table: "text", category: "longer_query" },
-  { key: "multimodal", label: "多模态", table: "vision", category: "overall" },
-  { key: "agent", label: "Agent 工具调用", table: "agent", category: "overall", scale: 100 },
+  { key: "overall", label: "通用", table: "text", category: "overall", metric: "elo" },
+  { key: "chinese", label: "中文", table: "text", category: "chinese", metric: "elo" },
+  { key: "coding", label: "代码", table: "text", category: "coding", metric: "elo" },
+  { key: "math", label: "推理/数学", table: "text", category: "math", metric: "elo" },
+  { key: "writing", label: "写作", table: "text", category: "creative_writing", metric: "elo" },
+  { key: "instruction", label: "指令遵循", table: "text", category: "instruction_following", metric: "elo" },
+  { key: "long_context", label: "长上下文", table: "text", category: "longer_query", metric: "elo" },
+  { key: "multimodal", label: "多模态", table: "vision", category: "overall", metric: "elo" },
+  { key: "agent", label: "Agent 工具调用", table: "agent", category: "overall", metric: "ips" },
 ];
 
 const SCENES = {
@@ -38,7 +38,7 @@ const SCENES = {
     weights: { writing: 50, chinese: 15, overall: 20, instruction: 15 },
   },
   qa: {
-    label: "问答",
+    label: "对话",
     weights: { overall: 30, instruction: 20, chinese: 20, math: 15, long_context: 15 },
   },
 };
@@ -85,6 +85,7 @@ const perMillion = (value) => {
 const VARIANT_WORDS = new Set([
   "max", "high", "medium", "low", "thinking", "effort", "extended", "reasoning",
   "preview", "experimental", "exp", "beta", "alpha", "instruct", "chat",
+  "batch", "tee", "free",
 ]);
 
 function normalizeName(value) {
@@ -105,8 +106,16 @@ function normalizeName(value) {
     .trim();
 }
 
+const roundTo = (value, digits) => {
+  if (value == null) return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? Number(number.toFixed(digits)) : null;
+};
+
 const arenaIndex = new Map();
-function indexArena(rows, dim, scale = 1) {
+function indexArena(rows, dim) {
+  const metric = dim.metric ?? "elo";
+  const digits = metric === "ips" ? 4 : 1;
   const byRank = rows
     .filter((row) => row.category === dim.category)
     .sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
@@ -116,17 +125,27 @@ function indexArena(rows, dim, scale = 1) {
     const key = normalizeName(row.model_name);
     if (!key) continue;
     const value =
-      row.rating != null ? Number(row.rating) : Number(row.score) * scale;
+      metric === "ips"
+        ? Number(row.score)
+        : row.rating != null
+          ? Number(row.rating)
+          : Number(row.score) * (dim.scale ?? 1);
     if (!Number.isFinite(value)) continue;
     const entry = {
       arena_model: row.model_name,
       organization: row.organization ?? null,
-      value: Number(value.toFixed(1)),
+      value: roundTo(value, digits),
       rank: row.rank,
       total,
       percentile: Number((((total - row.rank + 1) / total) * 100).toFixed(1)),
-      ci_low: row.rating_lower ?? row.score_ci_lower ?? null,
-      ci_high: row.rating_upper ?? row.score_ci_upper ?? null,
+      ci_low:
+        metric === "ips"
+          ? roundTo(row.score_ci_lower, digits)
+          : (row.rating_lower ?? row.score_ci_lower ?? null),
+      ci_high:
+        metric === "ips"
+          ? roundTo(row.score_ci_upper, digits)
+          : (row.rating_upper ?? row.score_ci_upper ?? null),
       votes: row.vote_count ?? row.observation_count ?? null,
       as_of: row.leaderboard_publish_date ?? null,
     };
@@ -134,6 +153,82 @@ function indexArena(rows, dim, scale = 1) {
     list.push({ dim: dim.key, entry });
     arenaIndex.set(key, list);
   }
+}
+
+const AGENT_BOARD_DEFS = [
+  { key: "overall", table: "agent", label: "总榜", metric: "ips" },
+  { key: "bash_reliability", table: "agent_bash_reliability", label: "Bash 可靠性", metric: "ips" },
+  { key: "praise_complaint", table: "agent_praise_complaint", label: "好评/抱怨", metric: "ips" },
+  { key: "steerability", table: "agent_steerability", label: "可操控性", metric: "ips" },
+  { key: "task_outcome", table: "agent_task_outcome_explicit", label: "任务结果", metric: "ips" },
+  { key: "tool_hallucination", table: "agent_tool_hallucination", label: "工具幻觉", metric: "ips" },
+  {
+    key: "capability",
+    table: "agent_capability",
+    label: "能力指数",
+    metric: "index",
+    categories: ["overall", "chat", "code", "work"],
+  },
+  {
+    key: "tool_efficiency",
+    table: "agent_tool_efficiency",
+    label: "工具效率",
+    metric: "index",
+    categories: ["overall", "chat", "code", "work"],
+  },
+];
+
+function buildAgentBoard(def, rows) {
+  const ips = def.metric === "ips";
+  const digits = ips ? 4 : 1;
+  const usable = rows.filter((row) => Number.isFinite(row.rank) && row.model_name);
+  const categories = ips
+    ? []
+    : (def.categories ?? [...new Set(usable.map((row) => row.category ?? "overall"))]);
+  const totals = new Map();
+  for (const row of usable) {
+    const category = row.category ?? "overall";
+    totals.set(category, (totals.get(category) ?? 0) + 1);
+  }
+  const sorted = [...usable].sort((a, b) => {
+    if (!ips) {
+      const diff =
+        categories.indexOf(a.category ?? "overall") - categories.indexOf(b.category ?? "overall");
+      if (diff !== 0) return diff;
+    }
+    return a.rank - b.rank;
+  });
+  const rowsOut = sorted.map((row) => {
+    const category = row.category ?? "overall";
+    const low = ips ? row.score_ci_lower : row.index_score_ci_lower;
+    const high = ips ? row.score_ci_upper : row.index_score_ci_upper;
+    return {
+      model: String(row.model_name ?? ""),
+      organization: row.organization ?? null,
+      score: roundTo(ips ? row.score : row.index_score, digits),
+      ci: low != null && high != null ? [roundTo(low, digits), roundTo(high, digits)] : null,
+      rank: row.rank,
+      total: totals.get(category) ?? 0,
+      category,
+      observations: ips ? (row.observation_count ?? null) : null,
+      sessions: row.session_count ?? null,
+      cost_per_task_usd:
+        ips && row.cost_per_task_p50 != null ? roundTo(row.cost_per_task_p50, 2) : null,
+      output_tokens_per_task:
+        ips && row.output_tokens_per_task_p50 != null
+          ? roundTo(row.output_tokens_per_task_p50, 1)
+          : null,
+      as_of: row.leaderboard_publish_date ?? null,
+    };
+  });
+  const dates = [...new Set(rowsOut.map((row) => row.as_of).filter(Boolean))].sort();
+  return {
+    label: def.label,
+    metric: def.metric,
+    as_of: dates.at(-1) ?? null,
+    ...(ips ? {} : { categories }),
+    rows: rowsOut,
+  };
 }
 
 const sourceNotes = [];
@@ -150,7 +245,7 @@ for (const table of arenaTables) {
 for (const dim of DIMENSIONS) {
   const rows = tableRows[dim.table];
   if (!rows) continue;
-  indexArena(rows, dim, dim.scale ?? 1);
+  indexArena(rows, dim);
 }
 const arenaAsOf = [
   ...new Set(
@@ -161,20 +256,83 @@ const arenaAsOf = [
   ),
 ].sort();
 
+const agentArenaBoards = {};
+const agentArenaErrors = [];
+for (const def of AGENT_BOARD_DEFS) {
+  let rows = def.key === "overall" ? tableRows.agent : undefined;
+  if (!rows) {
+    try {
+      rows = await fetchArena(def.table);
+    } catch (error) {
+      agentArenaErrors.push(`${def.table}: ${error?.message ?? error}`);
+      continue;
+    }
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    agentArenaErrors.push(`${def.table}: 空表`);
+    continue;
+  }
+  agentArenaBoards[def.key] = buildAgentBoard(def, rows);
+}
+const agentArenaDates = [
+  ...new Set(Object.values(agentArenaBoards).map((board) => board.as_of).filter(Boolean)),
+].sort();
+const agentArena = {
+  as_of: agentArenaDates.at(-1) ?? null,
+  source_url: ARENA_PAGE,
+  license: "CC-BY-4.0",
+  metric_note: "score 为 IPS τ̂（非 Elo，可为负）；index_score 为官方指数分；名次以数据集 rank 为准",
+  boards: agentArenaBoards,
+};
+
 const openrouter = await fetchJson(OPENROUTER_URL);
 const asOf = new Date().toISOString();
 
-const models = [];
-const matchedArenaNames = new Set();
+const VARIANT_KINDS = new Set(["batch", "tee", "free", "extended"]);
+const groups = new Map();
 for (const model of openrouter.data ?? []) {
   const pricing = model.pricing ?? {};
   const input = perMillion(pricing.prompt);
   const output = perMillion(pricing.completion);
   if (input == null && output == null) continue;
   const id = String(model.id ?? "");
-  const vendor = id.split("/")[0] || "unknown";
-  const idBase = id.replace(/:[a-z0-9_-]+$/i, "");
-  const displayBase = String(model.name ?? "").replace(/^[^:]+:\s*/, "");
+  const suffix = (id.match(/:([a-z0-9_-]+)$/i)?.[1] ?? "").toLowerCase();
+  const idBase = suffix ? id.slice(0, -(suffix.length + 1)) : id;
+  const entry = {
+    id,
+    kind: suffix ? (VARIANT_KINDS.has(suffix) ? suffix : "other") : null,
+    name: model.name ?? id,
+    context_length: model.context_length ?? null,
+    modalities:
+      model.architecture?.input_modalities ?? model.architecture?.modality ?? [],
+    output_modalities: model.architecture?.output_modalities ?? [],
+    pricing: { input_per_m: input, output_per_m: output },
+    cost_per_run_usd:
+      input != null && output != null
+        ? Number(
+            (
+              (TYPICAL_TOKENS.input / 1_000_000) * input +
+              (TYPICAL_TOKENS.output / 1_000_000) * output
+            ).toFixed(4),
+          )
+        : null,
+  };
+  const list = groups.get(idBase) ?? [];
+  list.push(entry);
+  groups.set(idBase, list);
+}
+
+const models = [];
+const matchedArenaNames = new Set();
+let variantCount = 0;
+for (const [idBase, entries] of groups) {
+  const base = entries.find((entry) => entry.kind === null) ?? null;
+  const head = base ?? entries[0];
+  const vendor = idBase.split("/")[0] || "unknown";
+  const displayBase = String(head.name ?? idBase)
+    .replace(/^[^:]+:\s*/, "")
+    .replace(/\s*\((batch|tee|free|extended)\)\s*$/i, "")
+    .trim();
   const candidates = new Set([
     normalizeName(idBase.split("/").slice(1).join("/") || idBase),
     normalizeName(displayBase),
@@ -201,22 +359,27 @@ for (const model of openrouter.data ?? []) {
     };
     matchedArenaNames.add(entry.arena_model);
   }
+  const variants = entries
+    .filter((entry) => entry.kind !== null)
+    .map((entry) => ({
+      kind: entry.kind,
+      id: entry.id,
+      pricing: entry.pricing,
+      cost_per_run_usd: entry.cost_per_run_usd,
+    }));
+  variantCount += variants.length;
   models.push({
-    id,
-    name: model.name ?? id,
+    id: idBase,
+    name: displayBase || idBase,
     vendor,
-    context_length: model.context_length ?? null,
-    modalities: model.architecture?.input_modalities ?? model.architecture?.modality ?? [],
-    pricing: { input_per_m: input, output_per_m: output },
-    cost_per_run_usd:
-      input != null && output != null
-        ? Number(
-            (
-              (TYPICAL_TOKENS.input / 1_000_000) * input +
-              (TYPICAL_TOKENS.output / 1_000_000) * output
-            ).toFixed(4),
-          )
-        : null,
+    context_length: head.context_length,
+    modalities: head.modalities,
+    output_modalities: head.output_modalities,
+    pricing: base
+      ? base.pricing
+      : { input_per_m: null, output_per_m: null },
+    cost_per_run_usd: base ? base.cost_per_run_usd : null,
+    variants,
     scores,
     source: "openrouter+lmarena",
     as_of: asOf,
@@ -233,17 +396,18 @@ if (arenaErrors.length > 0) {
 }
 
 const payload = {
-  schema_version: 2,
+  schema_version: 3,
   generated_at: asOf,
   as_of: asOf.slice(0, 10),
   arena_as_of: arenaAsOf,
   match_stats: {
     openrouter_models: models.length,
+    variants: variantCount,
     matched_models: scored.length,
     arena_names_used: matchedArenaNames.size,
   },
   typical_tokens: TYPICAL_TOKENS,
-  dimensions: DIMENSIONS.map(({ key, label }) => ({ key, label })),
+  dimensions: DIMENSIONS.map(({ key, label, metric }) => ({ key, label, metric })),
   scenes: SCENES,
   sources: [
     {
@@ -260,7 +424,19 @@ const payload = {
       license: "CC-BY-4.0",
       note: sourceNotes.join(" "),
     },
+    {
+      name: "LMArena Agent Arena（子榜：总榜 / Bash 可靠性 / 好评抱怨 / 可操控性 / 任务结果 / 工具幻觉 / 能力指数 / 工具效率）",
+      url: ARENA_PAGE,
+      as_of: agentArenaDates.join(", ") || "—",
+      license: "CC-BY-4.0",
+      note: `经 ${HF} 镜像读取；score 为 IPS τ̂（非 Elo，可为负）；index_score 为官方指数分；名次以数据集 rank 为准；bash 信号 2026-10-12 起改用 bash_reliability（旧表 agent_bash_recovery_steps 不收录）；独立榜，不与 OpenRouter 模型名匹配。${
+        agentArenaErrors.length > 0
+          ? `部分子榜获取失败已跳过：${agentArenaErrors.join("；")}`
+          : ""
+      }`.trim(),
+    },
   ],
+  agent_arena: agentArena,
   models,
 };
 
@@ -269,5 +445,12 @@ const file = path.join(MODELS_DIR, "latest.json");
 await writeFile(`${file}.tmp`, `${JSON.stringify(payload, null, 1)}\n`, "utf8");
 await rename(`${file}.tmp`, file);
 console.log(
-  `models: ${models.length} models, ${scored.length} with arena scores, arena_names=${matchedArenaNames.size}`,
+  `models: ${models.length} base models (+${variantCount} variants), ${scored.length} with arena scores, arena_names=${matchedArenaNames.size}`,
+);
+console.log(
+  `agent_arena: ${Object.keys(agentArenaBoards).length}/${AGENT_BOARD_DEFS.length} boards [${Object.entries(
+    agentArenaBoards,
+  )
+    .map(([key, board]) => `${key}=${board.rows.length}`)
+    .join(", ")}]${agentArenaErrors.length > 0 ? ` failed: ${agentArenaErrors.join("; ")}` : ""}`,
 );
