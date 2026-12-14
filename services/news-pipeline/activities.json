@@ -1,0 +1,28 @@
+[
+  {
+    "name": "TRAE 社区福利活动",
+    "kind": "discourse",
+    "url": "https://forum.trae.cn/latest.json?category=29",
+    "topic_base": "https://forum.trae.cn/t/",
+    "max_topics": 12,
+    "max_age_days": 90
+  },
+  {
+    "name": "Qoder 官方活动",
+    "kind": "qoder-events",
+    "sitemap": "https://docs.qoder.cn/sitemap.xml",
+    "prefix": "https://docs.qoder.cn/events/",
+    "max_pages": 15
+  },
+  {
+    "name": "WorkBuddy 官网活动",
+    "kind": "static",
+    "entries": [
+      {
+        "title": "邀请好友最高得 650 积分，分享成果得 30 积分",
+        "url": "https://workbuddy.cn/events/invite",
+        "expires_at": null
+      }
+    ]
+  }
+]

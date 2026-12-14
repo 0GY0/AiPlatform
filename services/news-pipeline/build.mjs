@@ -475,6 +475,65 @@ function withinHours(items, hours) {
   return items.filter((item) => new Date(item.published_at).getTime() >= cutoff);
 }
 
+const FULL_RANGE =
+  /(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*\d{1,2}\s*[:：]\s*\d{2})?\s*(?:至|到|~|～|—|–|-)\s*(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/g;
+const MD_RANGE =
+  /(\d{1,2})\s*月\s*(\d{1,2})\s*日?\s*(?:至|到|~|～|—|–|-)\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/g;
+const FROM_NOW_RANGE =
+  /即日起\s*(?:至|到|~|～|—|–|-)\s*(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/g;
+
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+
+function isoDate(year, month, day) {
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+function validMonthDay(month, day) {
+  return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
+function parseDateRange(text, today = shanghaiDate()) {
+  const haystack = String(text ?? "");
+  const ranges = [];
+  for (const match of haystack.matchAll(FULL_RANGE)) {
+    const [, sy, sm, sd, ey, em, ed] = match;
+    const [startMonth, startDay, endMonth, endDay] = [sm, sd, em, ed].map(Number);
+    if (!validMonthDay(startMonth, startDay) || !validMonthDay(endMonth, endDay)) continue;
+    const startYear = Number(sy);
+    const endYear = ey ? Number(ey) : endMonth < startMonth ? startYear + 1 : startYear;
+    ranges.push({
+      start: isoDate(startYear, startMonth, startDay),
+      end: isoDate(endYear, endMonth, endDay),
+    });
+  }
+  for (const match of haystack.matchAll(MD_RANGE)) {
+    const [, sm, sd, em, ed] = match;
+    const [startMonth, startDay, endMonth, endDay] = [sm, sd, em, ed].map(Number);
+    if (!validMonthDay(startMonth, startDay) || !validMonthDay(endMonth, endDay)) continue;
+    const startYear = Number(today.slice(0, 4));
+    const endYear = endMonth < startMonth ? startYear + 1 : startYear;
+    ranges.push({
+      start: isoDate(startYear, startMonth, startDay),
+      end: isoDate(endYear, endMonth, endDay),
+    });
+  }
+  for (const match of haystack.matchAll(FROM_NOW_RANGE)) {
+    const [, ey, em, ed] = match;
+    const [endMonth, endDay] = [em, ed].map(Number);
+    if (!validMonthDay(endMonth, endDay)) continue;
+    const endYear = ey ? Number(ey) : Number(today.slice(0, 4));
+    ranges.push({ start: today, end: isoDate(endYear, endMonth, endDay) });
+  }
+  if (!ranges.length) return null;
+  ranges.sort((a, b) => a.end.localeCompare(b.end));
+  return {
+    start: ranges.map((range) => range.start).sort()[0],
+    end: ranges[ranges.length - 1].end,
+  };
+}
+
 async function summarize(item) {
   const base = process.env.SUMMARY_API_BASE?.replace(/\/$/, "");
   const key = process.env.SUMMARY_API_KEY;
@@ -606,6 +665,135 @@ async function collect() {
   return { clusters: clusterItems(all), health };
 }
 
+function activityId(url) {
+  return crypto.createHash("sha1").update(url).digest("hex").slice(0, 16);
+}
+
+async function fetchDiscourseActivities(source, today) {
+  const data = JSON.parse(await fetchText(source.url));
+  const topics = asArray(data?.topic_list?.topics);
+  const cutoff = Date.now() - (source.max_age_days ?? 90) * 86_400_000;
+  const candidates = topics
+    .filter((topic) => topic?.id && topic?.title)
+    .filter((topic) => !/已结束|已开奖|待开奖/.test(topic.title))
+    .filter((topic) => new Date(topic.created_at ?? 0).getTime() >= cutoff)
+    .slice(0, source.max_topics ?? 12);
+  const items = [];
+  for (const topic of candidates) {
+    let range = null;
+    try {
+      const detail = JSON.parse(
+        await fetchText(`${source.topic_base}${topic.id}.json`),
+      );
+      range = parseDateRange(
+        stripHtml(detail?.post_stream?.posts?.[0]?.cooked ?? ""),
+        today,
+      );
+    } catch {
+      // 正文读不到时按未注明有效期处理
+    }
+    if (range && range.end < today) continue;
+    const url = `${source.topic_base}${topic.id}`;
+    items.push({
+      id: activityId(url),
+      title: stripHtml(topic.title),
+      url,
+      source: source.name,
+      published_at: toIso(topic.created_at),
+      expires_at: range?.end ?? null,
+    });
+  }
+  return items;
+}
+
+const H1_TAG = /<h1[^>]*>([\s\S]*?)<\/h1>/i;
+const TITLE_TAG = /<title[^>]*>([\s\S]*?)<\/title>/i;
+
+async function fetchQoderActivities(source, today) {
+  const xml = await fetchText(source.sitemap);
+  const lastmods = new Map();
+  const urls = [];
+  for (const match of xml.matchAll(/<url>([\s\S]*?)<\/url>/g)) {
+    const block = match[1];
+    const loc = /<loc>([^<]+)<\/loc>/.exec(block)?.[1]?.trim();
+    if (!loc || !loc.startsWith(source.prefix)) continue;
+    if (/\/(?:list|overview|send|stream)$/.test(loc)) continue;
+    lastmods.set(loc, /<lastmod>([^<]+)<\/lastmod>/.exec(block)?.[1]?.trim() ?? null);
+    urls.push(loc);
+  }
+  const items = [];
+  for (const url of [...new Set(urls)]) {
+    if (items.length >= (source.max_pages ?? 15)) break;
+    let html;
+    try {
+      html = await fetchText(url);
+    } catch {
+      continue;
+    }
+    const heading = stripHtml(H1_TAG.exec(html)?.[1] ?? "");
+    const title =
+      heading ||
+      stripHtml(TITLE_TAG.exec(html)?.[1] ?? "").replace(/\s*-\s*Qoder CN$/i, "");
+    if (!title || /已结束/.test(title)) continue;
+    const range = parseDateRange(stripHtml(html), today);
+    if (range && range.end < today) continue;
+    items.push({
+      id: activityId(url),
+      title,
+      url,
+      source: source.name,
+      published_at: lastmods.get(url) ?? null,
+      expires_at: range?.end ?? null,
+    });
+  }
+  return items;
+}
+
+function staticActivities(source) {
+  return asArray(source.entries).map((entry) => ({
+    id: activityId(entry.url),
+    title: entry.title,
+    url: entry.url,
+    source: source.name,
+    published_at: null,
+    expires_at: entry.expires_at ?? null,
+  }));
+}
+
+async function collectActivities(today) {
+  let sources = [];
+  try {
+    sources = JSON.parse(await readFile(path.join(HERE, "activities.json"), "utf8"));
+  } catch {
+    return { activities: [], health: [] };
+  }
+  const activities = [];
+  const health = [];
+  for (const source of sources) {
+    try {
+      const items =
+        source.kind === "discourse"
+          ? await fetchDiscourseActivities(source, today)
+          : source.kind === "qoder-events"
+            ? await fetchQoderActivities(source, today)
+            : source.kind === "static"
+              ? staticActivities(source)
+              : [];
+      activities.push(...items);
+      health.push({ name: source.name, ok: true, items: items.length });
+    } catch (error) {
+      health.push({ name: source.name, ok: false, error: String(error.message ?? error) });
+    }
+  }
+  activities.sort((a, b) => {
+    const aExpires = a.expires_at ?? "9999-12-31";
+    const bExpires = b.expires_at ?? "9999-12-31";
+    if (aExpires !== bExpires) return aExpires.localeCompare(bExpires);
+    return String(b.published_at ?? "").localeCompare(String(a.published_at ?? ""));
+  });
+  return { activities, health };
+}
+
 async function buildHeadlines(clusters, health) {
   const items = withinHours(clusters, 48)
     .sort((a, b) => b.heat - a.heat)
@@ -627,6 +815,7 @@ async function buildDaily(clusters, health) {
     clusters.map((item) => ({ ...item, sources: undefined })),
   );
   const editionDate = shanghaiDate();
+  const { activities, health: activityHealth } = await collectActivities(editionDate);
   const payload = {
     schema_version: 2,
     layer: "daily",
@@ -634,12 +823,15 @@ async function buildDaily(clusters, health) {
     generated_at: new Date().toISOString(),
     summary_engine: engine,
     summary_api_stats: apiStats,
-    sources_health: health,
+    sources_health: [...health, ...activityHealth],
+    activities,
     items: items.map(({ sources, ...rest }) => rest),
   };
   await writeJson(path.join(NEWS_DIR, `daily-${editionDate}.json`), payload);
   await writeJson(path.join(NEWS_DIR, "latest.json"), payload);
-  console.log(`daily: ${items.length} items (${engine}), edition ${editionDate}`);
+  console.log(
+    `daily: ${items.length} items + ${activities.length} activities (${engine}), edition ${editionDate}`,
+  );
 }
 
 async function main() {
@@ -653,7 +845,7 @@ async function main() {
   });
 }
 
-export { parseJsonUpstream, parseRss, categorize };
+export { parseJsonUpstream, parseRss, categorize, parseDateRange };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
