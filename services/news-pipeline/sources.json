@@ -83,6 +83,51 @@
     "note": "RSS 已失效（302 到数据服务页/反爬页），待换源"
   },
   {
+    "name": "雷峰网",
+    "kind": "rss",
+    "url": "https://www.leiphone.com/feed",
+    "lang": "zh",
+    "weight": 2,
+    "filter": "ai",
+    "enabled": true
+  },
+  {
+    "name": "极客公园",
+    "kind": "rss",
+    "url": "https://www.geekpark.net/rss",
+    "lang": "zh",
+    "weight": 2,
+    "filter": "ai",
+    "enabled": true
+  },
+  {
+    "name": "开源中国",
+    "kind": "rss",
+    "url": "https://www.oschina.net/news/rss",
+    "lang": "zh",
+    "weight": 1,
+    "filter": "ai",
+    "enabled": true
+  },
+  {
+    "name": "InfoQ 中国",
+    "kind": "rss",
+    "url": "https://www.infoq.cn/feed",
+    "lang": "zh",
+    "weight": 1,
+    "filter": "ai",
+    "enabled": true
+  },
+  {
+    "name": "Qwen 官方博客",
+    "kind": "rss",
+    "url": "https://qwenlm.github.io/blog/index.xml",
+    "lang": "en",
+    "weight": 3,
+    "filter": "all",
+    "enabled": true
+  },
+  {
     "name": "Hugging Face Blog",
     "kind": "rss",
     "url": "https://huggingface.co/blog/feed.xml",

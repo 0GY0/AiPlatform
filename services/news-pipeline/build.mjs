@@ -15,6 +15,7 @@ const AI_KEYWORDS =
   /(\bai\b|a\.i\.|\bllms?\b|gpt|chatgpt|openai|anthropic|claude|gemini|deepmind|mistral|llama|qwen|deepseek|kimi|minimax|glm|copilot|agents?\b|agentic|multimodal|diffusion|transformer|inference|fine-?tun|machine learning|deep learning|neural|hugging ?face|nvidia|gpu|人工智能|大模型|模型|智能体|多模态|生成式|机器学习|深度学习|算力|芯片|具身|机器人|文心|通义|豆包|元宝|即梦|可灵)/i;
 
 const CATEGORY_RULES = [
+  ["event", /((?<!脑)(?<!神经)活动|大赛|挑战赛|竞赛|黑客松|hackathon|参赛|报名|征集|福利|赠送|免费领取|免费领|限时免费|限免|抽奖|奖品|奖金|瓜分|邀请有礼|邀请奖励|体验金|\bgiveaway\b|\bcontest\b|\bsweepstakes\b|\bfree credits?\b)/i],
   ["policy", /(监管|法规|法案|政策|合规|版权|诉讼|禁令|regulation|policy|ai act|lawsuit|copyright)/i],
   ["industry", /(融资|估值|收购|并购|上市|ipo|合作|投资|funding|raises?\b|valuation|acqui|partner|investment)/i],
   ["research", /(论文|研究|基准|评测|榜单|paper|research|benchmark|study|arxiv)/i],
@@ -83,7 +84,7 @@ function pickLink(entry) {
   );
   const chosen = alternate ?? candidates[0];
   if (typeof chosen === "string") return chosen.trim();
-  return String(chosen?.["@_href"] ?? chosen?.["#text"] ?? "").trim();
+  return String(chosen?.["@_href"] ?? chosen?.["#text"] ?? chosen?.__cdata ?? "").trim();
 }
 
 const IMAGE_EXT = /\.(?:jpe?g|png|webp|gif|avif)(?:[?#]|$)/i;
@@ -652,7 +653,7 @@ async function main() {
   });
 }
 
-export { parseJsonUpstream, parseRss };
+export { parseJsonUpstream, parseRss, categorize };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
